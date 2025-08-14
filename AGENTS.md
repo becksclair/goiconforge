@@ -1,77 +1,96 @@
-# Agent Instructions for goiconforge
+# AGENTS.md
 
-## Project Overview
-A Go CLI tool that generates multi-format app icons from OpenAI image/chat endpoints. Single-purpose: text prompt → complete icon package (PNG, SVG, ICNS, ICO, favicons).
+This file provides guidance to Coding Agents when working with code in this repository.
 
-## Architecture
-- **Entry point**: `cmd/goiconforge/main.go` - thin wrapper calling `generator.Run()`
-- **Core logic**: `internal/generator/generator.go` - self-contained CLI with OpenAI integration
-- **Output**: `dist_icons/` - structured multi-platform icon sets
+## Commands
 
-## Key Patterns
+### Build & Development
 
-### CLI Design
-- Uses `flag.NewFlagSet()` to avoid global flag pollution
-- Single `Run(argv []string)` entry point for testability
-- Fail-fast validation with `fail()` helper
-- Required env var: `OPENAI_API_KEY`
+```sh
+# Build the binary
+go build -o goiconforge ./cmd/goiconforge
+# OR use Makefile
+make build
 
-### Image Processing Pipeline
-1. Generate master PNG (1024/1536/2048px) via OpenAI Images API
-2. Scale master to platform-specific formats using `scaleToSquare()`
-3. Export structured directory tree:
-   ```
-   dist_icons/
-   ├── App.{icns,ico,svg}
-   ├── master.png
-   ├── png/{linux,mac,web}/
-   └── appstore/
-   ```
+# Run during development
+go run ./cmd/goiconforge --prompt "your icon description"
 
-### OpenAI Integration
-- **Images API**: Generates PNG with `background: "transparent"`
-- **Chat API**: Synthesizes SVG with structured prompts
-- Custom request structs (`imagesReq`, `chatReq`) with optional seed support
-- 60s timeout, proper error handling with API response codes
-
-### Platform-Specific Exports
-- **macOS**: ICNS via `github.com/jackmordaunt/icns` (auto-resizes internally)
-- **Windows**: Multi-size ICO via `github.com/sergeymakinen/go-ico`
-- **Web**: Named favicons (`favicon-16.png`, `pwa-192.png`, etc.)
-- **App Store**: Flattened 1024px with configurable background color
-
-## Development Workflow
-
-### Build & Run
-```bash
-# Development
-go run ./cmd/goiconforge --prompt "description"
-
-# Production build
-make build  # creates ./goiconforge binary
-
-# Environment
-export OPENAI_API_KEY="..."
+# Clean build artifacts
+make clean
 ```
 
-### Key CLI Options
-- `--prompt`: Core image description (required)
-- `--master-size`: 1024/1536/2048 (affects quality/cost)
-- `--palette-hint`: Guides SVG color scheme
-- `--appstore-bg`: Hex color for App Store tile background
-- `--no-svg`: Skip chat-based SVG generation
+### Testing
 
-### Image Processing Libraries
-- `github.com/disintegration/imaging`: Resize/fit with Lanczos
-- Platform icon libraries handle format-specific encoding
-- Transparent background preservation throughout pipeline
+```sh
+# Run all tests
+go test ./...
 
-## Error Handling Conventions
-- `must(err)` for fatal errors (prints + `os.Exit(1)`)
-- `fail(msg)` for CLI validation errors
-- API errors include HTTP status + response body
+# Run with coverage
+go test ./... -cover
 
-## Testing Approach
-- Main logic in `internal/generator` for unit testing
-- `Run()` function accepts args slice (no global state)
-- Image processing functions are pure (deterministic given inputs)
+# Generate HTML coverage report
+go test ./... -coverprofile=coverage.out
+go tool cover -html=coverage.out
+```
+
+## Architecture
+
+**Entry Point**: `cmd/goiconforge/main.go` - thin wrapper that calls `generator.Run(os.Args[1:])`
+
+**Core Logic**: `internal/generator/generator.go` - contains the complete CLI implementation with this pipeline:
+
+1. Flag validation (requires `--prompt` and `OPENAI_API_KEY`)
+2. OpenAI client instantiation (supports `--openai-base` for testing)
+3. Master PNG generation via image model (default `gpt-image-1`)
+4. Image normalization to square format via `scaleToSquare`
+5. Multi-format asset generation: ICNS, ICO, PNG sets for mac/linux/web, App Store variant
+6. Optional SVG generation via chat model (default `gpt-4o-mini`)
+
+## Key Implementation Details
+
+### Error Handling
+
+- Use `fail()` function for termination - prints "❌" + message to stderr then calls `osExit(1)`
+- Tests override `osExit` variable to capture exit behavior without terminating process
+- Never inline `os.Exit` calls elsewhere
+
+### Helper Functions
+
+Reusable utilities in `generator.go`:
+
+- `scaleToSquare` - normalizes images to square aspect ratio
+- `compositeBackground` - adds background for formats requiring opacity
+- `savePNG(Set)`, `saveICO`, `saveICNS` - format-specific writers
+- `parseHexColor`, `oneOf`, `optSeed`, `tern`, `rename` - general utilities
+
+### OpenAI Integration
+
+- Custom fields not in SDK use `SetExtraFields` map approach
+- SVG prompt construction via `buildSVGPrompt(userPrompt, paletteHint)`
+- SVG output must be raw `<svg>` content (no code fences)
+
+### Testing Patterns
+
+- API mocking via `mockAPIServer` for `/v1/images/generations` and `/v1/chat/completions`
+- Tests use `option.WithBaseURL(server.URL + "/v1")` for mock endpoints
+- Exit path tests wrap `Run` and replace `osExit` with panic sentinel
+
+## Size Constants
+
+```go
+macPNGSizes   = []int{16, 32, 128, 256, 512, 1024}
+winICOSizes   = []int{16, 24, 32, 48, 64, 128, 256}  
+linuxPNGSizes = []int{16, 24, 32, 48, 64, 128, 256, 512, 1024}
+webPNGSizes   = []int{16, 32, 180, 192, 512} // favicon + PWA + apple-touch
+```
+
+## Dependencies
+
+- `github.com/openai/openai-go` - API client
+- `github.com/disintegration/imaging` - image processing
+- `github.com/jackmordaunt/icns` - ICNS format encoder  
+- `github.com/sergeymakinen/go-ico` - ICO format encoder
+
+## Environment
+
+Requires `OPENAI_API_KEY` environment variable for operation.
