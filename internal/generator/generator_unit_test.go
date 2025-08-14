@@ -13,8 +13,11 @@ import (
 	"github.com/openai/openai-go/option"
 )
 
-// TestRunSuccess exercises the full happy path of Run ensuring generated assets exist.
-func TestRunSuccess(t *testing.T) {
+// Unit tests that use mocked OpenAI API responses.
+// For real API integration tests, see generator_integration_test.go
+
+// TestRunSuccessWithMocks exercises the full happy path of Run ensuring generated assets exist.
+func TestRunSuccessWithMocks(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
 	for y := 0; y < 32; y++ {
 		for x := 0; x < 32; x++ {
@@ -55,8 +58,8 @@ func TestRunSuccess(t *testing.T) {
 	}
 }
 
-// TestRunNoSVG ensures --no-svg flag omits SVG file.
-func TestRunNoSVG(t *testing.T) {
+// TestRunNoSVGWithMocks ensures --no-svg flag omits SVG file.
+func TestRunNoSVGWithMocks(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
 	srv := mockAPIServer(t, img, "<svg width='1024' height='1024'></svg>")
 	defer srv.Close()
@@ -72,8 +75,8 @@ func TestRunNoSVG(t *testing.T) {
 	}
 }
 
-// TestSaveFunctions covers savePNGSet, saveICO, saveICNS directly.
-func TestSaveFunctions(t *testing.T) {
+// TestSaveFunctionsWithMocks covers savePNGSet, saveICO, saveICNS directly.
+func TestSaveFunctionsWithMocks(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 1024, 1024))
 	for y := 0; y < 1024; y++ {
 		for x := 0; x < 1024; x++ {
@@ -122,7 +125,7 @@ func TestSaveFunctions(t *testing.T) {
 		srv := mockAPIServer(t, image.NewNRGBA(image.Rect(0, 0, 8, 8)), "<svg></svg>")
 		defer srv.Close()
 		client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("k"))
-		if _, err := generateMasterPNG(context.Background(), client, "m", "p", 1024, true, nil); err != nil {
+		if _, err := GenerateMasterPNG(context.Background(), client, "m", "p", 1024, true, nil); err != nil {
 			t.Fatalf("generateMasterPNG: %v", err)
 		}
 	})

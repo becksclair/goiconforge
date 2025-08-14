@@ -45,8 +45,9 @@ func Run(argv []string) {
 		outDir      = fs.String("out", "dist_icons", "Output directory.")
 		imageModel  = fs.String("image-model", defaultImageModel, "OpenAI model for PNG generation.")
 		svgModel    = fs.String("svg-model", defaultSVGModel, "OpenAI model for SVG synthesis.")
-		seed        = fs.Int("seed", -1, "Optional seed for reproducibility (>=0).")
-		masterSize  = fs.Int("master-size", 2048, "Master size: 1024, 1536, 2048.")
+		quality     = fs.String("quality", "high", "Image quality: low, medium, high, auto.")
+		background  = fs.String("background", "transparent", "Background type: transparent, opaque.")
+		masterSize  = fs.Int("master-size", 1024, "Master size: 1024, 1536.")
 		noSVG       = fs.Bool("no-svg", false, "Skip SVG generation.")
 		appStoreBG  = fs.String("appstore-bg", "#ffffff", "Hex background for App Store tile (no alpha).")
 		paletteHint = fs.String("palette-hint", "", "Optional palette hint for the SVG prompt.")
@@ -57,8 +58,8 @@ func Run(argv []string) {
 	if strings.TrimSpace(*prompt) == "" {
 		fail("missing --prompt")
 	}
-	if !oneOf(*masterSize, []int{1024, 1536, 2048}) {
-		fail("--master-size must be 1024, 1536, or 2048")
+	if !oneOf(*masterSize, []int{1024, 1536}) {
+		fail("--master-size must be 1024 or 1536")
 	}
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	if apiKey == "" {
@@ -76,13 +77,14 @@ func Run(argv []string) {
 	}
 	must(os.MkdirAll(*outDir, 0o755))
 
-	// ---- 1) Generate master transparent PNG via OpenAI ----
-	fmt.Println("→ Generating master transparent PNG...")
-	masterRGBA, err := generateMasterPNG(ctx, client, *imageModel, *prompt, *masterSize, true, optSeed(*seed))
+	// ---- 1) Generate master PNG via OpenAI ----
+	transparent := *background == "transparent"
+	fmt.Printf("→ Generating master %s PNG...\n", *background)
+	masterRGBA, err := GenerateMasterPNGWithQuality(ctx, client, *imageModel, *prompt, *masterSize, transparent, *quality, nil)
 	must(err)
 
 	masterPath := filepath.Join(*outDir, "master.png")
-	must(savePNG(masterRGBA, masterPath))
+	must(SavePNG(masterRGBA, masterPath))
 	fmt.Println("   saved:", masterPath)
 
 	// Normalize to 1024 square for container formats
@@ -122,12 +124,12 @@ func Run(argv []string) {
 	appBG, err := parseHexColor(*appStoreBG)
 	must(err)
 	storeTile := compositeBackground(scaleToSquare(masterRGBA, 1024), appBG)
-	must(savePNG(storeTile, filepath.Join(storeDir, "macos_1024_no_transparency.png")))
+	must(SavePNG(storeTile, filepath.Join(storeDir, "macos_1024_no_transparency.png")))
 
 	// ---- 7) SVG variant via Chat ----
 	if !*noSVG {
 		fmt.Println("→ Generating SVG variant via text model")
-		svg, err := generateSVG(ctx, client, *svgModel, buildSVGPrompt(*prompt, *paletteHint))
+		svg, err := GenerateSVG(ctx, client, *svgModel, BuildSVGPrompt(*prompt, *paletteHint))
 		must(err)
 		must(os.WriteFile(filepath.Join(*outDir, "App.svg"), []byte(svg), 0o644))
 	}
@@ -137,7 +139,11 @@ func Run(argv []string) {
 
 // ---------- OpenAI calls (SDK) ----------
 
-func generateMasterPNG(ctx context.Context, client openai.Client, model, prompt string, side int, transparent bool, seed *int) (image.Image, error) {
+func GenerateMasterPNG(ctx context.Context, client openai.Client, model, prompt string, side int, transparent bool, seed *int) (image.Image, error) {
+	return GenerateMasterPNGWithQuality(ctx, client, model, prompt, side, transparent, "high", seed)
+}
+
+func GenerateMasterPNGWithQuality(ctx context.Context, client openai.Client, model, prompt string, side int, transparent bool, quality string, seed *int) (image.Image, error) {
 	// openai-go ImageGenerateParams currently exposes core fields; background & quality may not yet be first-class,
 	// so we leverage SetExtraFields for transparency & quality if supported by backend.
 	params := openai.ImageGenerateParams{
@@ -154,11 +160,24 @@ func generateMasterPNG(ctx context.Context, client openai.Client, model, prompt 
 	}
 	if transparent {
 		params.Background = openai.ImageGenerateParamsBackgroundTransparent
+	} else {
+		params.Background = openai.ImageGenerateParamsBackgroundOpaque
 	}
-	params.Quality = openai.ImageGenerateParamsQualityHigh
-	if seed != nil {
-		params.SetExtraFields(map[string]any{"seed": *seed})
+	
+	// Set quality parameter
+	switch quality {
+	case "low":
+		params.Quality = openai.ImageGenerateParamsQualityLow
+	case "medium":
+		params.Quality = openai.ImageGenerateParamsQualityMedium  
+	case "high":
+		params.Quality = openai.ImageGenerateParamsQualityHigh
+	case "auto":
+		params.Quality = openai.ImageGenerateParamsQualityAuto
+	default:
+		params.Quality = openai.ImageGenerateParamsQualityHigh // fallback
 	}
+	// Note: Seed parameter removed as it's not supported by OpenAI API
 	resp, err := client.Images.Generate(ctx, params)
 	if err != nil {
 		return nil, err
@@ -194,7 +213,7 @@ func generateMasterPNG(ctx context.Context, client openai.Client, model, prompt 
 	return img, nil
 }
 
-func buildSVGPrompt(userPrompt, paletteHint string) string {
+func BuildSVGPrompt(userPrompt, paletteHint string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Design a single, clean SVG app icon based on this prompt:\n---\n%s\n---\n", userPrompt)
 	b.WriteString("Constraints:\n- Output ONLY raw SVG markup, no code fences, no commentary.\n")
@@ -207,7 +226,7 @@ func buildSVGPrompt(userPrompt, paletteHint string) string {
 	return b.String()
 }
 
-func generateSVG(ctx context.Context, client openai.Client, model, prompt string) (string, error) {
+func GenerateSVG(ctx context.Context, client openai.Client, model, prompt string) (string, error) {
 	completion, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model: model,
 		Messages: []openai.ChatCompletionMessageParamUnion{
@@ -250,7 +269,7 @@ func compositeBackground(img image.Image, bg color.NRGBA) *image.NRGBA {
 	return dst
 }
 
-func savePNG(img image.Image, path string) error {
+func SavePNG(img image.Image, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -268,7 +287,7 @@ func savePNGSet(master image.Image, dir string, sizes []int) error {
 	}
 	for _, s := range sizes {
 		im := scaleToSquare(master, s)
-		if err := savePNG(im, filepath.Join(dir, fmt.Sprintf("%d.png", s))); err != nil {
+		if err := SavePNG(im, filepath.Join(dir, fmt.Sprintf("%d.png", s))); err != nil {
 			return err
 		}
 	}
@@ -343,12 +362,6 @@ func oneOf(v int, set []int) bool {
 	return false
 }
 
-func optSeed(s int) *int {
-	if s >= 0 {
-		return &s
-	}
-	return nil
-}
 
 func httpClient() *http.Client { // retained for tests relying on timeout check
 	return &http.Client{Timeout: 60 * time.Second}

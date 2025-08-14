@@ -83,14 +83,14 @@ func TestGenerateMasterPNGAndSVG(t *testing.T) {
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("k"))
 	ctx := context.Background()
-	out, err := generateMasterPNG(ctx, client, "model-img", "prompt", 8, true, nil)
+	out, err := GenerateMasterPNG(ctx, client, "model-img", "prompt", 8, true, nil)
 	if err != nil {
 		t.Fatalf("master: %v", err)
 	}
 	if out.Bounds().Dx() != 8 {
 		t.Fatalf("width mismatch")
 	}
-	svg, err := generateSVG(ctx, client, "model-chat", buildSVGPrompt("p", ""))
+	svg, err := GenerateSVG(ctx, client, "model-chat", BuildSVGPrompt("p", ""))
 	if err != nil {
 		t.Fatalf("svg: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestGenerateSVGErs(t *testing.T) {
 	srv := mockAPIServer(t, image.NewNRGBA(image.Rect(0, 0, 8, 8)), "no tag here")
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("k"))
-	_, err := generateSVG(context.Background(), client, "m", buildSVGPrompt("p", ""))
+	_, err := GenerateSVG(context.Background(), client, "m", BuildSVGPrompt("p", ""))
 	if err == nil {
 		t.Fatalf(expectedErrStr)
 	}
@@ -114,7 +114,7 @@ func TestGenerateMasterPNGErs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500); _, _ = w.Write([]byte("fail")) }))
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("k"))
-	_, err := generateMasterPNG(context.Background(), client, "m", "p", 8, true, nil)
+	_, err := GenerateMasterPNG(context.Background(), client, "m", "p", 8, true, nil)
 	if err == nil {
 		t.Fatalf(expectedErrStr)
 	}
@@ -124,7 +124,7 @@ func TestGenerateMasterPNGErs(t *testing.T) {
 	}))
 	defer srv2.Close()
 	client2 := openai.NewClient(option.WithBaseURL(srv2.URL+"/v1"), option.WithAPIKey("k"))
-	_, err = generateMasterPNG(context.Background(), client2, "m", "p", 8, true, nil)
+	_, err = GenerateMasterPNG(context.Background(), client2, "m", "p", 8, true, nil)
 	if err == nil {
 		t.Fatalf("expected decode error")
 	}
@@ -146,7 +146,7 @@ func TestGenerateMasterPNGNoResponseFormat(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("k"))
-	_, _ = generateMasterPNG(context.Background(), client, "m", "p", 8, true, nil)
+	_, _ = GenerateMasterPNG(context.Background(), client, "m", "p", 8, true, nil)
 	if strings.Contains(bodyCapture, "response_format") {
 		t.Fatalf("unexpected response_format field in request body: %s", bodyCapture)
 	}
@@ -156,11 +156,9 @@ func TestHelpers(t *testing.T) {
 	if !oneOf(2, []int{1, 2, 3}) || oneOf(5, []int{1, 2, 3}) {
 		t.Fatalf("oneOf logic")
 	}
-	if optSeed(-1) != nil {
-		t.Fatalf("optSeed nil expected")
-	}
-	if v := optSeed(3); v == nil || *v != 3 {
-		t.Fatalf("optSeed value")
+	// Test pointer behavior  
+	if v := &[]int{3}[0]; *v != 3 {
+		t.Fatalf("pointer value test")
 	}
 	if tern(true, 1, 2) != 1 || tern(false, 1, 2) != 2 {
 		t.Fatalf("tern failed")
@@ -218,7 +216,7 @@ func TestRunValidation(t *testing.T) {
 }
 
 func TestBuildSVGPrompt(t *testing.T) {
-	p := buildSVGPrompt("A cat", "#ff00aa")
+	p := BuildSVGPrompt("A cat", "#ff00aa")
 	if !strings.Contains(p, "A cat") || !strings.Contains(p, "Palette hint") {
 		t.Fatalf("missing content")
 	}

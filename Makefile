@@ -19,3 +19,12 @@ clean:
 	@echo "Cleaning..."
 	-rm -f $(BINARY)
 	@echo "Cleaned"
+
+test:
+	go test ./...
+
+test-integration:
+	go test -tags=integration ./...
+
+inspect: build
+	bunx @modelcontextprotocol/inspector ./goiconforge mcp
