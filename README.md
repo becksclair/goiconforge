@@ -43,3 +43,32 @@ Notes
 
 - The original `main.go` was replaced with a small shim pointing to `cmd/goiconforge`.
 - Module path is `iconforge` as before; no `go.mod` changes were required.
+
+## Testing & Coverage
+
+Run the full test suite:
+
+```sh
+go test ./...
+```
+
+Generate coverage report (terminal):
+
+```sh
+go test ./... -cover
+```
+
+HTML coverage report:
+
+```sh
+go test ./... -coverprofile=coverage.out
+go tool cover -html=coverage.out
+```
+
+Tests include:
+
+- HTTP API generation functions (mocked servers for PNG & SVG endpoints)
+- Image helpers (`scaleToSquare`, `compositeBackground`, PNG/ICO/ICNS writers)
+- Utility functions and CLI validation/error paths
+
+Exit handling is testable via an injected `osExit` variable so `fail()` can be verified without terminating the process.

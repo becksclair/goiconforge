@@ -394,7 +394,7 @@ func httpClient() *http.Client {
 
 func fail(msg string) {
 	fmt.Fprintln(os.Stderr, "❌", msg)
-	os.Exit(1)
+	osExit(1)
 }
 
 func must(err error) {
@@ -402,3 +402,6 @@ func must(err error) {
 		fail(err.Error())
 	}
 }
+
+// osExit is a variable to allow tests to stub process exit behavior.
+var osExit = os.Exit
