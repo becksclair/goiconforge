@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +19,8 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/jackmordaunt/icns"
+	"github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
 	ico "github.com/sergeymakinen/go-ico"
 )
 
@@ -66,11 +66,19 @@ func Run(argv []string) {
 	}
 
 	ctx := context.Background()
+
+	// Prepare OpenAI client (respects OPENAI_API_KEY env by default)
+	var client openai.Client
+	if *apiBase != "" && *apiBase != "https://api.openai.com" { // custom base for tests
+		client = openai.NewClient(option.WithBaseURL(strings.TrimRight(*apiBase, "/")), option.WithAPIKey(apiKey))
+	} else {
+		client = openai.NewClient() // picks up env OPENAI_API_KEY
+	}
 	must(os.MkdirAll(*outDir, 0o755))
 
 	// ---- 1) Generate master transparent PNG via OpenAI ----
 	fmt.Println("→ Generating master transparent PNG...")
-	masterRGBA, err := generateMasterPNG(ctx, *apiBase, apiKey, *imageModel, *prompt, *masterSize, true, "high", optSeed(*seed))
+	masterRGBA, err := generateMasterPNG(ctx, client, *imageModel, *prompt, *masterSize, true, optSeed(*seed))
 	must(err)
 
 	masterPath := filepath.Join(*outDir, "master.png")
@@ -119,7 +127,7 @@ func Run(argv []string) {
 	// ---- 7) SVG variant via Chat ----
 	if !*noSVG {
 		fmt.Println("→ Generating SVG variant via text model")
-		svg, err := generateSVG(ctx, *apiBase, apiKey, *svgModel, buildSVGPrompt(*prompt, *paletteHint))
+		svg, err := generateSVG(ctx, client, *svgModel, buildSVGPrompt(*prompt, *paletteHint))
 		must(err)
 		must(os.WriteFile(filepath.Join(*outDir, "App.svg"), []byte(svg), 0o644))
 	}
@@ -127,67 +135,61 @@ func Run(argv []string) {
 	fmt.Println("✅ Done. Check:", *outDir)
 }
 
-// ---------- OpenAI calls (REST) ----------
+// ---------- OpenAI calls (SDK) ----------
 
-type imagesReq struct {
-	Model      string `json:"model"`
-	Prompt     string `json:"prompt"`
-	Size       string `json:"size,omitempty"`
-	Background string `json:"background,omitempty"` // "transparent" for alpha
-	Quality    string `json:"quality,omitempty"`    // "high"
-	N          int    `json:"n,omitempty"`
-	Seed       *int   `json:"seed,omitempty"`
-}
-
-type imagesResp struct {
-	Data []struct {
-		B64 string `json:"b64_json"`
-	} `json:"data"`
-}
-
-func generateMasterPNG(ctx context.Context, baseURL, apiKey, model, prompt string, side int, transparent bool, quality string, seed *int) (image.Image, error) {
-	body := imagesReq{
-		Model:      model,
-		Prompt:     prompt,
-		Size:       fmt.Sprintf("%dx%d", side, side),
-		Background: tern(transparent, "transparent", "white"),
-		Quality:    quality,
-		N:          1,
-		Seed:       seed,
+func generateMasterPNG(ctx context.Context, client openai.Client, model, prompt string, side int, transparent bool, seed *int) (image.Image, error) {
+	// openai-go ImageGenerateParams currently exposes core fields; background & quality may not yet be first-class,
+	// so we leverage SetExtraFields for transparency & quality if supported by backend.
+	params := openai.ImageGenerateParams{
+		Model:  model,
+		Prompt: prompt,
+		// NOTE: Omit ResponseFormat – some backends now default to base64 JSON and reject unknown parameter.
+		N: openai.Int(1),
 	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(body); err != nil {
-		return nil, err
+	// Size enumeration supports specific constants; only set if 1024, else send via extra field.
+	if side == 1024 {
+		params.Size = openai.ImageGenerateParamsSize1024x1024
+	} else {
+		params.SetExtraFields(map[string]any{"size": fmt.Sprintf("%dx%d", side, side)})
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/v1/images/generations", &buf)
+	if transparent {
+		params.Background = openai.ImageGenerateParamsBackgroundTransparent
+	}
+	params.Quality = openai.ImageGenerateParamsQualityHigh
+	if seed != nil {
+		params.SetExtraFields(map[string]any{"seed": *seed})
+	}
+	resp, err := client.Images.Generate(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		b, _ := io.ReadAll(res.Body)
-		return nil, fmt.Errorf("images API %d: %s", res.StatusCode, string(b))
-	}
-	var out imagesResp
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	if len(out.Data) == 0 || out.Data[0].B64 == "" {
+	if len(resp.Data) == 0 {
 		return nil, errors.New("no image returned")
 	}
-	raw, err := base64.StdEncoding.DecodeString(out.Data[0].B64)
-	if err != nil {
-		return nil, err
+	// Prefer base64 JSON field when present, else attempt to treat URL/content future-proof.
+	b64 := resp.Data[0].B64JSON
+	var img image.Image
+	var decErr error
+	if b64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, err
+		}
+		img, decErr = png.Decode(bytes.NewReader(raw))
+	} else if resp.Data[0].URL != "" {
+		// Fallback: attempt to fetch URL (rare in current tests; keep simple w/ httpClient)
+		cli := httpClient()
+		res, err := cli.Get(resp.Data[0].URL)
+		if err != nil {
+			return nil, err
+		}
+		defer res.Body.Close()
+		img, decErr = png.Decode(res.Body)
+	} else {
+		return nil, errors.New("empty image data")
 	}
-	img, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
+	if decErr != nil {
+		return nil, decErr
 	}
 	return img, nil
 }
@@ -205,62 +207,22 @@ func buildSVGPrompt(userPrompt, paletteHint string) string {
 	return b.String()
 }
 
-type chatReq struct {
-	Model       string    `json:"model"`
-	Temperature float32   `json:"temperature,omitempty"`
-	Messages    []chatMsg `json:"messages"`
-	MaxTokens   int       `json:"max_tokens,omitempty"`
-}
-
-type chatMsg struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type chatResp struct {
-	Choices []struct {
-		Message chatMsg `json:"message"`
-	} `json:"choices"`
-}
-
-func generateSVG(ctx context.Context, baseURL, apiKey, model, prompt string) (string, error) {
-	reqBody := chatReq{
-		Model:       model,
-		Temperature: 0.2,
-		MaxTokens:   2000,
-		Messages: []chatMsg{
-			{Role: "system", Content: "You are an SVG icon designer. Output ONLY raw SVG markup."},
-			{Role: "user", Content: prompt},
+func generateSVG(ctx context.Context, client openai.Client, model, prompt string) (string, error) {
+	completion, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+		Model: model,
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage("You are an SVG icon designer. Output ONLY raw SVG markup."),
+			openai.UserMessage(prompt),
 		},
-	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(reqBody); err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/v1/chat/completions", &buf)
+		MaxTokens: openai.Int(2000),
+	})
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		b, _ := io.ReadAll(res.Body)
-		return "", fmt.Errorf("chat API %d: %s", res.StatusCode, string(b))
-	}
-	var out chatResp
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	if len(out.Choices) == 0 {
+	if len(completion.Choices) == 0 {
 		return "", errors.New("no SVG returned")
 	}
-	svg := strings.TrimSpace(out.Choices[0].Message.Content)
+	svg := strings.TrimSpace(completion.Choices[0].Message.Content)
 	if !strings.Contains(strings.ToLower(svg), "<svg") {
 		return "", errors.New("SVG generation failed (no <svg> tag)")
 	}
@@ -388,7 +350,7 @@ func optSeed(s int) *int {
 	return nil
 }
 
-func httpClient() *http.Client {
+func httpClient() *http.Client { // retained for tests relying on timeout check
 	return &http.Client{Timeout: 60 * time.Second}
 }
 
