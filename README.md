@@ -120,3 +120,7 @@ Tests include:
 - Utility functions and CLI validation/error paths
 
 Exit handling is testable via an injected `osExit` variable so `fail()` can be verified without terminating the process.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
